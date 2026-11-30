@@ -57,14 +57,18 @@ export default async function RoundDetailPage({
         {round.round_type === "PAPER" ? "ペーパークイズ" : "早押しクイズ"}
         {round.advance_count ? ` ・ 通過人数 ${round.advance_count}名` : ""}
       </p>
-      {round.round_type === "PAPER" && (
-        <div className="mb-6">
+      <div className="mb-6 flex flex-wrap gap-2">
+        {round.round_type === "PAPER" && (
           <LinkButton href={`/tournaments/${tournamentId}/rounds/${roundId}/paper`} size="sm">
             ペーパー採点(問題ごとの正誤・統計・プレート色)
           </LinkButton>
-        </div>
-      )}
-      {round.round_type !== "PAPER" && <div className="mb-3" />}
+        )}
+        {can(role, "tournament:read_questions") && (
+          <LinkButton href={`/tournaments/${tournamentId}/rounds/${roundId}/questions`} variant="secondary" size="sm">
+            問題管理(問題文・解答)
+          </LinkButton>
+        )}
+      </div>
       {can(role, "tournament:manage_rounds") && (
         <ResultsToggle
           tournamentId={tournamentId}

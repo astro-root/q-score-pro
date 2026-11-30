@@ -21,6 +21,7 @@ export type TournamentAction =
   | "tournament:manage_participants"
   | "tournament:manage_rounds"
   | "tournament:manage_questions"
+  | "tournament:read_questions"
   | "tournament:operate_score"
   | "tournament:grade_paper_quiz"
   | "tournament:manage_stream"
@@ -39,6 +40,7 @@ const ROLE_ACTIONS: Record<TournamentMemberRole, readonly TournamentAction[]> = 
     "tournament:manage_participants",
     "tournament:manage_rounds",
     "tournament:manage_questions",
+    "tournament:read_questions",
     "tournament:operate_score",
     "tournament:grade_paper_quiz",
     "tournament:manage_stream",
@@ -55,6 +57,7 @@ const ROLE_ACTIONS: Record<TournamentMemberRole, readonly TournamentAction[]> = 
     "tournament:manage_participants",
     "tournament:manage_rounds",
     "tournament:manage_questions",
+    "tournament:read_questions",
     "tournament:operate_score",
     "tournament:grade_paper_quiz",
     "tournament:manage_stream",
@@ -62,9 +65,10 @@ const ROLE_ACTIONS: Record<TournamentMemberRole, readonly TournamentAction[]> = 
     "tournament:export_data",
     "tournament:view",
   ],
-  QUESTION_MANAGER: ["tournament:manage_questions", "tournament:view"],
+  QUESTION_MANAGER: ["tournament:manage_questions", "tournament:read_questions", "tournament:view"],
   SCORE_OPERATOR: ["tournament:operate_score", "tournament:view"],
-  GRADER: ["tournament:grade_paper_quiz", "tournament:view"],
+  // 正誤判定は問題文と解答を見て判定するため、問題を読める(編集はできない)
+  GRADER: ["tournament:grade_paper_quiz", "tournament:read_questions", "tournament:view"],
   STREAM_OPERATOR: ["tournament:manage_stream", "tournament:view"],
   VENUE_STAFF: ["tournament:view"],
   VIEWER: ["tournament:view"],

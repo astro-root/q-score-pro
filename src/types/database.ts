@@ -87,6 +87,8 @@ export type Database = Override<
             apply_round_computation: WithArgs<Functions["apply_round_computation"], { p_rows: unknown }>;
             // p_answers は呼び出し側の配列をそのまま渡す(jsonb)
             submit_paper_answers: WithArgs<Functions["submit_paper_answers"], { p_answers: unknown }>;
+            // p_questions は呼び出し側の配列をそのまま渡す(jsonb)
+            save_round_questions: WithArgs<Functions["save_round_questions"], { p_questions: unknown }>;
           }
         >;
       }

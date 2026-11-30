@@ -446,6 +446,60 @@ export type Database = {
         }
         Relationships: []
       }
+      questions: {
+        Row: {
+          answer: string
+          body: string
+          created_at: string
+          id: string
+          notes: string | null
+          number: number
+          round_id: string
+          status: Database["public"]["Enums"]["question_status"]
+          tournament_id: string
+          updated_at: string
+        }
+        Insert: {
+          answer?: string
+          body?: string
+          created_at?: string
+          id?: string
+          notes?: string | null
+          number: number
+          round_id: string
+          status?: Database["public"]["Enums"]["question_status"]
+          tournament_id: string
+          updated_at?: string
+        }
+        Update: {
+          answer?: string
+          body?: string
+          created_at?: string
+          id?: string
+          notes?: string | null
+          number?: number
+          round_id?: string
+          status?: Database["public"]["Enums"]["question_status"]
+          tournament_id?: string
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "questions_round_id_fkey"
+            columns: ["round_id"]
+            isOneToOne: false
+            referencedRelation: "rounds"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "questions_tournament_id_fkey"
+            columns: ["tournament_id"]
+            isOneToOne: false
+            referencedRelation: "tournaments"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       round_participants: {
         Row: {
           correct_count: number
@@ -889,6 +943,14 @@ export type Database = {
         Returns: boolean
       }
       can_operate_score: { Args: { p_tournament_id: string }; Returns: boolean }
+      can_read_questions: {
+        Args: { p_tournament_id: string }
+        Returns: boolean
+      }
+      can_write_questions: {
+        Args: { p_tournament_id: string }
+        Returns: boolean
+      }
       can_write_round_participants: {
         Args: { p_tournament_id: string }
         Returns: boolean
@@ -992,6 +1054,14 @@ export type Database = {
           isSetofReturn: false
         }
       }
+      save_round_questions: {
+        Args: {
+          p_allow_delete?: boolean
+          p_questions: Json
+          p_round_id: string
+        }
+        Returns: Json
+      }
       submit_paper_answers: {
         Args: { p_answers: Json; p_round_id: string }
         Returns: undefined
@@ -1019,6 +1089,7 @@ export type Database = {
         | "CHECKBOX"
       entry_status: "SUBMITTED" | "WITHDRAWN"
       participant_status: "ACTIVE" | "DISQUALIFIED" | "ABSENT" | "WITHDRAWN"
+      question_status: "DRAFT" | "READY"
       round_status: "NOT_STARTED" | "RUNNING" | "PAUSED" | "FINISHED"
       round_type: "PAPER" | "BUZZER"
       score_event_type:
@@ -1182,6 +1253,7 @@ export const Constants = {
       ],
       entry_status: ["SUBMITTED", "WITHDRAWN"],
       participant_status: ["ACTIVE", "DISQUALIFIED", "ABSENT", "WITHDRAWN"],
+      question_status: ["DRAFT", "READY"],
       round_status: ["NOT_STARTED", "RUNNING", "PAUSED", "FINISHED"],
       round_type: ["PAPER", "BUZZER"],
       score_event_type: [
