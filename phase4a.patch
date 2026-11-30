@@ -1,0 +1,1391 @@
+diff -ruN a/src/app/(dashboard)/tournaments/[tournamentId]/rounds/[roundId]/page.tsx b/src/app/(dashboard)/tournaments/[tournamentId]/rounds/[roundId]/page.tsx
+--- a/src/app/(dashboard)/tournaments/[tournamentId]/rounds/[roundId]/page.tsx	2026-11-20 00:27:12.000000000 +0000
++++ b/src/app/(dashboard)/tournaments/[tournamentId]/rounds/[roundId]/page.tsx	2026-11-23 12:49:06.000000000 +0000
+@@ -57,14 +57,18 @@
+         {round.round_type === "PAPER" ? "ペーパークイズ" : "早押しクイズ"}
+         {round.advance_count ? ` ・ 通過人数 ${round.advance_count}名` : ""}
+       </p>
+-      {round.round_type === "PAPER" && (
+-        <div className="mb-6">
++      <div className="mb-6 flex flex-wrap gap-2">
++        {round.round_type === "PAPER" && (
+           <LinkButton href={`/tournaments/${tournamentId}/rounds/${roundId}/paper`} size="sm">
+             ペーパー採点(問題ごとの正誤・統計・プレート色)
+           </LinkButton>
+-        </div>
+-      )}
+-      {round.round_type !== "PAPER" && <div className="mb-3" />}
++        )}
++        {can(role, "tournament:read_questions") && (
++          <LinkButton href={`/tournaments/${tournamentId}/rounds/${roundId}/questions`} variant="secondary" size="sm">
++            問題管理(問題文・解答)
++          </LinkButton>
++        )}
++      </div>
+       {can(role, "tournament:manage_rounds") && (
+         <ResultsToggle
+           tournamentId={tournamentId}
+diff -ruN a/src/app/(dashboard)/tournaments/[tournamentId]/rounds/[roundId]/questions/page.tsx b/src/app/(dashboard)/tournaments/[tournamentId]/rounds/[roundId]/questions/page.tsx
+--- a/src/app/(dashboard)/tournaments/[tournamentId]/rounds/[roundId]/questions/page.tsx	1970-01-01 00:00:00.000000000 +0000
++++ b/src/app/(dashboard)/tournaments/[tournamentId]/rounds/[roundId]/questions/page.tsx	2026-11-22 08:35:43.000000000 +0000
+@@ -0,0 +1,95 @@
++import { notFound, redirect } from "next/navigation";
++import { createClient } from "@/lib/supabase/server";
++import { getTournamentRole } from "@/lib/auth/current-user";
++import { can } from "@/lib/permissions";
++import { canChangeStructure, type QuestionDraft } from "@/lib/questions/text";
++import { Badge } from "@/components/ui/Badge";
++import { LinkButton } from "@/components/ui/Button";
++import { PageHeader } from "@/components/ui/PageHeader";
++import { QuestionsEditor } from "./questions-editor";
++
++export default async function RoundQuestionsPage({
++  params,
++}: {
++  params: Promise<{ tournamentId: string; roundId: string }>;
++}) {
++  const { tournamentId, roundId } = await params;
++  const role = await getTournamentRole(tournamentId);
++  if (!role) notFound();
++  // 問題文・解答を見られるのは read_questions を持つ役割だけ(得点操作・配信・閲覧などには見せない)
++  if (!can(role, "tournament:read_questions")) redirect(`/tournaments/${tournamentId}/rounds/${roundId}`);
++
++  const supabase = await createClient();
++  const { data: round } = await supabase
++    .from("rounds")
++    .select("id, name, status, current_question_number")
++    .eq("id", roundId)
++    .eq("tournament_id", tournamentId)
++    .maybeSingle();
++  if (!round) notFound();
++
++  const { data: rows, error } = await supabase
++    .from("questions")
++    .select("id, number, body, answer, notes, status")
++    .eq("round_id", roundId)
++    .order("number", { ascending: true })
++    .limit(2000);
++
++  if (error) {
++    return (
++      <p role="alert" className="rounded-xl border border-danger/30 bg-danger-soft px-3 py-2 text-sm text-danger">
++        問題を取得できませんでした: {error.message}
++        <br />
++        マイグレーション 0017 が適用されているか確認してください。
++      </p>
++    );
++  }
++
++  const initial: QuestionDraft[] = (rows ?? []).map((q) => ({
++    id: q.id,
++    body: q.body,
++    answer: q.answer,
++    notes: q.notes ?? "",
++    status: q.status,
++  }));
++  const canManage = can(role, "tournament:manage_questions");
++
++  return (
++    <div>
++      <PageHeader
++        eyebrow="問題管理"
++        title={round.name}
++        description="問題文・解答は未公開情報です。公開ページ・OBS・参加者には表示されません。"
++        actions={
++          <>
++            {canManage && initial.length > 0 && (
++              <a
++                href={`/api/tournaments/${tournamentId}/rounds/${roundId}/questions/export`}
++                className="inline-flex items-center rounded-xl border border-border bg-surface px-3 py-1.5 text-xs font-semibold text-ink transition hover:border-border-strong hover:bg-surface-muted"
++              >
++                CSV出力
++              </a>
++            )}
++            <LinkButton href={`/tournaments/${tournamentId}/rounds/${roundId}`} variant="secondary" size="sm">
++              ラウンド詳細へ
++            </LinkButton>
++          </>
++        }
++      />
++      {!canChangeStructure(round.status) && (
++        <p className="mb-4 flex flex-wrap items-center gap-2 rounded-xl border border-warning/30 bg-warning-soft px-3 py-2 text-sm text-warning">
++          <Badge tone="warning">進行中</Badge>
++          このラウンドは進行が始まっているため、問題の並べ替え・削除・途中への挿入はできません(得点の記録と問題番号がずれるため)。文面の修正と、末尾への追加はできます。
++        </p>
++      )}
++      <QuestionsEditor
++        tournamentId={tournamentId}
++        roundId={roundId}
++        initial={initial}
++        canManage={canManage}
++        structureLocked={!canChangeStructure(round.status)}
++        currentQuestionNumber={round.current_question_number}
++      />
++    </div>
++  );
++}
+diff -ruN a/src/app/(dashboard)/tournaments/[tournamentId]/rounds/[roundId]/questions/questions-editor.tsx b/src/app/(dashboard)/tournaments/[tournamentId]/rounds/[roundId]/questions/questions-editor.tsx
+--- a/src/app/(dashboard)/tournaments/[tournamentId]/rounds/[roundId]/questions/questions-editor.tsx	1970-01-01 00:00:00.000000000 +0000
++++ b/src/app/(dashboard)/tournaments/[tournamentId]/rounds/[roundId]/questions/questions-editor.tsx	2026-11-23 12:49:06.000000000 +0000
+@@ -0,0 +1,370 @@
++"use client";
++
++import { useEffect, useMemo, useState } from "react";
++import { useRouter } from "next/navigation";
++import { requestJson } from "@/lib/api/request";
++import {
++  applyImport,
++  moveQuestion,
++  parseQuestionImport,
++  toPayload,
++  validateQuestions,
++  LIMITS,
++  type ImportResult,
++  type QuestionDraft,
++} from "@/lib/questions/text";
++import { Badge } from "@/components/ui/Badge";
++import { Button } from "@/components/ui/Button";
++import { FormMessage } from "@/components/ui/Field";
++
++const inputClass =
++  "w-full rounded-md border border-border-strong bg-surface px-2.5 py-1.5 text-sm text-ink focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary disabled:bg-surface-muted disabled:text-body";
++
++const snapshot = (list: QuestionDraft[]) => JSON.stringify(list);
++
++export function QuestionsEditor({
++  tournamentId,
++  roundId,
++  initial,
++  canManage,
++  structureLocked,
++  currentQuestionNumber,
++}: {
++  tournamentId: string;
++  roundId: string;
++  initial: QuestionDraft[];
++  canManage: boolean;
++  structureLocked: boolean;
++  currentQuestionNumber: number;
++}) {
++  const router = useRouter();
++  const [list, setList] = useState<QuestionDraft[]>(initial);
++  const [savedSnapshot, setSavedSnapshot] = useState(() => snapshot(initial));
++  const [syncedFrom, setSyncedFrom] = useState(initial);
++  const [awaitingRefresh, setAwaitingRefresh] = useState(false);
++  const [filter, setFilter] = useState("");
++  const [busy, setBusy] = useState(false);
++  const [showErrors, setShowErrors] = useState(false);
++  const [message, setMessage] = useState<{ tone: "error" | "success"; text: string } | null>(null);
++  const [importOpen, setImportOpen] = useState(false);
++  const [importText, setImportText] = useState("");
++  const [importMode, setImportMode] = useState<"append" | "replace">("append");
++  const [preview, setPreview] = useState<ImportResult | null>(null);
++
++  const dirty = snapshot(list) !== savedSnapshot;
++
++  // 保存後の router.refresh() で新しい initial(サーバーが採番した id つき)が届いたら、それに合わせる。
++  // useEffect で setState するとレンダーが連鎖するため、描画中に調整する公式パターンを使う。
++  if (initial !== syncedFrom && (awaitingRefresh || !dirty)) {
++    setSyncedFrom(initial);
++    setList(initial);
++    setSavedSnapshot(snapshot(initial));
++    setAwaitingRefresh(false);
++  }
++
++  useEffect(() => {
++    if (!dirty) return;
++    const h = (e: BeforeUnloadEvent) => e.preventDefault();
++    window.addEventListener("beforeunload", h);
++    return () => window.removeEventListener("beforeunload", h);
++  }, [dirty]);
++
++  const errors = useMemo(() => validateQuestions(list), [list]);
++  const editable = canManage;
++
++  const visible = useMemo(() => {
++    const q = filter.trim().toLowerCase();
++    return list
++      .map((item, index) => ({ item, index }))
++      .filter(({ item }) => !q || `${item.body} ${item.answer} ${item.notes}`.toLowerCase().includes(q));
++  }, [list, filter]);
++
++  const update = (index: number, patch: Partial<QuestionDraft>) =>
++    setList((prev) => prev.map((q, i) => (i === index ? { ...q, ...patch } : q)));
++
++  /** 進行中は、保存済みの問題の移動・削除と、途中への挿入ができない(新規に足した行だけ自由) */
++  const rowLocked = (q: QuestionDraft) => structureLocked && q.id !== null;
++
++  function addAtEnd() {
++    setList((prev) => [...prev, { id: null, body: "", answer: "", notes: "", status: "DRAFT" }]);
++  }
++
++  function insertBelow(index: number) {
++    setList((prev) => [...prev.slice(0, index + 1), { id: null, body: "", answer: "", notes: "", status: "DRAFT" }, ...prev.slice(index + 1)]);
++  }
++
++  function remove(index: number) {
++    const q = list[index];
++    if (q.id !== null && !window.confirm(`第${index + 1}問を削除します。後ろの問題の番号が1つずつ繰り上がります。よろしいですか?`)) return;
++    setList((prev) => prev.filter((_, i) => i !== index));
++  }
++
++  function runPreview() {
++    setPreview(parseQuestionImport(importText));
++  }
++
++  function applyPreview() {
++    if (!preview || preview.rows.length === 0) return;
++    setList((prev) => applyImport(prev, preview.rows, structureLocked ? "append" : importMode));
++    setMessage({ tone: "success", text: `${preview.rows.length}問を取り込みました。内容を確認して「保存」を押してください` });
++    setImportText("");
++    setPreview(null);
++    setImportOpen(false);
++  }
++
++  function onFile(file: File | undefined) {
++    if (!file) return;
++    const reader = new FileReader();
++    reader.onload = () => {
++      const text = typeof reader.result === "string" ? reader.result : "";
++      setImportText(text);
++      setPreview(parseQuestionImport(text));
++    };
++    reader.readAsText(file, "utf-8");
++  }
++
++  async function save(allowDelete = false) {
++    if (!editable || busy) return;
++    setShowErrors(true);
++    if (errors.size > 0) {
++      setMessage({ tone: "error", text: `${errors.size}件の入力に問題があります。赤字の問題を確認してください` });
++      return;
++    }
++    setBusy(true);
++    setMessage(null);
++    const res = await requestJson<{ count: number }>(`/api/tournaments/${tournamentId}/rounds/${roundId}/questions`, {
++      method: "PUT",
++      headers: { "Content-Type": "application/json" },
++      body: JSON.stringify({ questions: toPayload(list), allowDelete }),
++    });
++    setBusy(false);
++    if (!res.ok) {
++      if (res.status === 409 && !allowDelete && res.message.includes("削除します")) {
++        if (window.confirm(`${res.message}\n解答や補足も含めて消えます。`)) await save(true);
++        return;
++      }
++      setMessage({ tone: "error", text: `保存できませんでした: ${res.message}(入力は残っています)` });
++      return;
++    }
++    setAwaitingRefresh(true);
++    setShowErrors(false);
++    setMessage({ tone: "success", text: `${res.data.count}問を保存しました` });
++    router.refresh();
++  }
++
++  return (
++    <div
++      className="flex flex-col gap-4"
++      onKeyDown={(e) => {
++        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
++          e.preventDefault();
++          void save();
++        }
++      }}
++    >
++      <div className="flex flex-wrap items-center justify-between gap-3">
++        <div className="flex flex-wrap items-center gap-2">
++          <input
++            value={filter}
++            onChange={(e) => setFilter(e.target.value)}
++            placeholder="問題文・解答で絞り込み"
++            aria-label="問題を絞り込み"
++            className="w-64 rounded-xl border border-border-strong bg-surface px-3 py-2 text-sm focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
++          />
++          <span className="text-xs text-muted">
++            {list.length}問(使用可 {list.filter((q) => q.status === "READY").length} / 準備中 {list.filter((q) => q.status === "DRAFT").length})
++          </span>
++        </div>
++        {editable && (
++          <div className="flex items-center gap-2">
++            {dirty && <Badge tone="warning">未保存の変更</Badge>}
++            <Button variant="secondary" size="sm" onClick={() => setImportOpen((v) => !v)}>
++              一括取り込み
++            </Button>
++            <Button onClick={() => save()} disabled={busy || !dirty}>
++              {busy ? "保存中..." : "保存 (Ctrl+S)"}
++            </Button>
++          </div>
++        )}
++      </div>
++
++      {!editable && (
++        <p className="rounded-xl border border-border bg-surface-muted px-3 py-2 text-sm text-muted">
++          閲覧のみです。問題の編集には、問題管理者以上の役割が必要です。
++        </p>
++      )}
++      {message && <FormMessage tone={message.tone}>{message.text}</FormMessage>}
++
++      {importOpen && editable && (
++        <div className="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4">
++          <p className="text-sm text-body">
++            スプレッドシートからコピーして貼り付けるか、CSV / TSV ファイルを選びます。列は
++            <strong className="text-ink"> 問題文 / 解答 / 補足(任意)</strong>
++            の順です(1行目に「問題・解答」の見出しがあれば自動で読み飛ばします)。
++          </p>
++          <textarea
++            value={importText}
++            onChange={(e) => {
++              setImportText(e.target.value);
++              setPreview(null);
++            }}
++            rows={6}
++            placeholder={"日本の首都は?\t東京\t地理\n光の速さは秒速約何万km?\t30万km"}
++            aria-label="取り込むテキスト"
++            className={`${inputClass} font-mono`}
++          />
++          <div className="flex flex-wrap items-center gap-3">
++            <input type="file" accept=".csv,.tsv,.txt,text/csv,text/plain" onChange={(e) => onFile(e.target.files?.[0])} className="text-xs" />
++            <label className="flex items-center gap-1 text-sm text-body">
++              <input type="radio" checked={importMode === "append" || structureLocked} onChange={() => setImportMode("append")} />
++              末尾に追加
++            </label>
++            <label className={`flex items-center gap-1 text-sm ${structureLocked ? "text-muted" : "text-body"}`}>
++              <input type="radio" disabled={structureLocked} checked={importMode === "replace" && !structureLocked} onChange={() => setImportMode("replace")} />
++              全て置き換える(既存の問題は削除されます)
++            </label>
++            <Button variant="secondary" size="sm" onClick={runPreview} disabled={importText.trim() === ""}>
++              プレビュー
++            </Button>
++          </div>
++          {preview && (
++            <div className="flex flex-col gap-2 rounded-lg border border-border bg-surface-muted p-3 text-sm">
++              <p className="text-ink">
++                <strong>{preview.rows.length}問</strong>を取り込めます
++                {preview.skipped > 0 && <span className="text-muted">(空行 {preview.skipped}行は読み飛ばし)</span>}
++              </p>
++              {preview.warnings.length > 0 && (
++                <ul className="max-h-32 list-disc overflow-auto pl-5 text-xs text-warning">
++                  {preview.warnings.slice(0, 50).map((w, i) => (
++                    <li key={i}>{w}</li>
++                  ))}
++                  {preview.warnings.length > 50 && <li>ほか {preview.warnings.length - 50}件</li>}
++                </ul>
++              )}
++              <div>
++                <Button size="sm" onClick={applyPreview} disabled={preview.rows.length === 0}>
++                  この内容を取り込む(まだ保存はされません)
++                </Button>
++              </div>
++            </div>
++          )}
++        </div>
++      )}
++
++      <ol className="flex flex-col gap-3">
++        {list.length === 0 && (
++          <li className="rounded-xl border border-dashed border-border-strong bg-surface px-4 py-8 text-center text-sm text-muted">
++            まだ問題がありません。{editable ? "「一括取り込み」か下の「+ 問題を追加」から登録できます。" : ""}
++          </li>
++        )}
++        {visible.map(({ item: q, index }) => {
++          const err = showErrors ? errors.get(index) : undefined;
++          const locked = rowLocked(q);
++          const isCurrent = index + 1 === currentQuestionNumber;
++          return (
++            <li key={q.id ?? `new-${index}`} className={`rounded-xl border bg-surface p-3 sm:p-4 ${err ? "border-danger" : isCurrent ? "border-primary" : "border-border"}`}>
++              <div className="flex flex-wrap items-start gap-3">
++                <div className="flex w-14 shrink-0 flex-col items-center gap-1">
++                  <span className="font-score text-lg font-bold text-ink">{index + 1}</span>
++                  {isCurrent && <Badge tone="primary">現在</Badge>}
++                  <Badge tone={q.status === "READY" ? "success" : "neutral"}>{q.status === "READY" ? "使用可" : "準備中"}</Badge>
++                </div>
++
++                <div className="grid min-w-0 flex-1 gap-2 sm:grid-cols-6">
++                  <textarea
++                    value={q.body}
++                    onChange={(e) => update(index, { body: e.target.value })}
++                    disabled={!editable}
++                    rows={2}
++                    maxLength={LIMITS.body}
++                    placeholder="問題文"
++                    aria-label={`第${index + 1}問の問題文`}
++                    className={`${inputClass} sm:col-span-6`}
++                  />
++                  <input
++                    value={q.answer}
++                    onChange={(e) => update(index, { answer: e.target.value })}
++                    disabled={!editable}
++                    maxLength={LIMITS.answer}
++                    placeholder="解答"
++                    aria-label={`第${index + 1}問の解答`}
++                    className={`${inputClass} sm:col-span-3`}
++                  />
++                  <input
++                    value={q.notes}
++                    onChange={(e) => update(index, { notes: e.target.value })}
++                    disabled={!editable}
++                    maxLength={LIMITS.notes}
++                    placeholder="補足(別解・読みの注意など)"
++                    aria-label={`第${index + 1}問の補足`}
++                    className={`${inputClass} sm:col-span-2`}
++                  />
++                  <select
++                    value={q.status}
++                    onChange={(e) => update(index, { status: e.target.value as QuestionDraft["status"] })}
++                    disabled={!editable}
++                    aria-label={`第${index + 1}問の状態`}
++                    className={inputClass}
++                  >
++                    <option value="READY">使用可</option>
++                    <option value="DRAFT">準備中</option>
++                  </select>
++                  {err && (
++                    <p role="alert" className="text-xs font-medium text-danger sm:col-span-6">
++                      {err}
++                    </p>
++                  )}
++                </div>
++
++                {editable && (
++                  <div className="flex shrink-0 flex-col gap-1">
++                    <div className="flex gap-1">
++                      <button
++                        type="button"
++                        disabled={locked || index === 0 || (structureLocked && list[index - 1]?.id !== null)}
++                        onClick={() => setList((p) => moveQuestion(p, index, -1))}
++                        aria-label="上へ移動"
++                        className="rounded border border-border px-2 py-0.5 text-xs text-body hover:bg-surface-muted disabled:opacity-30"
++                      >
++                        ▲
++                      </button>
++                      <button
++                        type="button"
++                        disabled={locked || index === list.length - 1}
++                        onClick={() => setList((p) => moveQuestion(p, index, 1))}
++                        aria-label="下へ移動"
++                        className="rounded border border-border px-2 py-0.5 text-xs text-body hover:bg-surface-muted disabled:opacity-30"
++                      >
++                        ▼
++                      </button>
++                    </div>
++                    <button
++                      type="button"
++                      disabled={structureLocked && index !== list.length - 1}
++                      onClick={() => insertBelow(index)}
++                      className="rounded border border-border px-2 py-0.5 text-xs text-body hover:bg-surface-muted disabled:opacity-30"
++                    >
++                      下に挿入
++                    </button>
++                    <Button variant="danger" size="sm" disabled={locked} onClick={() => remove(index)}>
++                      削除
++                    </Button>
++                  </div>
++                )}
++              </div>
++            </li>
++          );
++        })}
++      </ol>
++      {filter && visible.length === 0 && <p className="text-center text-sm text-muted">該当する問題がありません</p>}
++
++      {editable && (
++        <div>
++          <Button variant="secondary" onClick={addAtEnd}>
++            + 問題を追加
++          </Button>
++        </div>
++      )}
++    </div>
++  );
++}
+diff -ruN a/src/app/api/tournaments/[tournamentId]/rounds/[roundId]/questions/export/route.ts b/src/app/api/tournaments/[tournamentId]/rounds/[roundId]/questions/export/route.ts
+--- a/src/app/api/tournaments/[tournamentId]/rounds/[roundId]/questions/export/route.ts	1970-01-01 00:00:00.000000000 +0000
++++ b/src/app/api/tournaments/[tournamentId]/rounds/[roundId]/questions/export/route.ts	2026-11-22 08:35:43.000000000 +0000
+@@ -0,0 +1,50 @@
++import { NextResponse } from "next/server";
++import { createClient } from "@/lib/supabase/server";
++import { getTournamentRole } from "@/lib/auth/current-user";
++import { can } from "@/lib/permissions";
++import { questionsToCsv } from "@/lib/questions/text";
++
++type RouteParams = { params: Promise<{ tournamentId: string; roundId: string }> };
++
++// GET /api/tournaments/[tournamentId]/rounds/[roundId]/questions/export
++// 問題の一覧(解答つき)を CSV で出力する。解答を含むため、編集権限(manage_questions)を持つ人だけ。
++export async function GET(_request: Request, { params }: RouteParams) {
++  const { tournamentId, roundId } = await params;
++  const role = await getTournamentRole(tournamentId);
++  if (!can(role, "tournament:manage_questions")) {
++    return NextResponse.json({ error: "forbidden" }, { status: 403 });
++  }
++
++  const supabase = await createClient();
++  const { data: round } = await supabase
++    .from("rounds")
++    .select("id")
++    .eq("id", roundId)
++    .eq("tournament_id", tournamentId)
++    .maybeSingle();
++  if (!round) return NextResponse.json({ error: "not_found" }, { status: 404 });
++
++  const PAGE = 1000;
++  const all: { number: number; body: string; answer: string; notes: string | null; status: "DRAFT" | "READY" }[] = [];
++  for (let from = 0; ; from += PAGE) {
++    const { data, error } = await supabase
++      .from("questions")
++      .select("number, body, answer, notes, status")
++      .eq("round_id", roundId)
++      .order("number", { ascending: true })
++      .range(from, from + PAGE - 1);
++    if (error) return NextResponse.json({ error: error.message }, { status: 500 });
++    all.push(...(data ?? []));
++    if ((data ?? []).length < PAGE) break;
++  }
++
++  return new NextResponse(questionsToCsv(all), {
++    status: 200,
++    headers: {
++      "Content-Type": "text/csv; charset=utf-8",
++      "Content-Disposition": `attachment; filename="questions-${roundId}.csv"`,
++      // 解答を含むので、どこにもキャッシュさせない
++      "Cache-Control": "no-store",
++    },
++  });
++}
+diff -ruN a/src/app/api/tournaments/[tournamentId]/rounds/[roundId]/questions/route.ts b/src/app/api/tournaments/[tournamentId]/rounds/[roundId]/questions/route.ts
+--- a/src/app/api/tournaments/[tournamentId]/rounds/[roundId]/questions/route.ts	1970-01-01 00:00:00.000000000 +0000
++++ b/src/app/api/tournaments/[tournamentId]/rounds/[roundId]/questions/route.ts	2026-11-22 08:35:43.000000000 +0000
+@@ -0,0 +1,91 @@
++import { NextResponse } from "next/server";
++import { z } from "zod";
++import { createClient } from "@/lib/supabase/server";
++import { getTournamentRole } from "@/lib/auth/current-user";
++import { can } from "@/lib/permissions";
++import { mapRpcError } from "@/lib/supabase/rpc-errors";
++import { LIMITS, MAX_QUESTIONS } from "@/lib/questions/text";
++
++const bodySchema = z.object({
++  questions: z
++    .array(
++      z.object({
++        id: z.string().uuid().nullable(),
++        number: z.number().int().min(1).max(100000),
++        body: z.string().max(LIMITS.body),
++        answer: z.string().max(LIMITS.answer),
++        notes: z.string().max(LIMITS.notes),
++        status: z.enum(["DRAFT", "READY"]),
++      })
++    )
++    .max(MAX_QUESTIONS),
++  // 送られなかった既存の問題を削除してよいか。既定は false(削除せず 409 で確認を求める)。
++  allowDelete: z.boolean().optional(),
++});
++
++type RouteParams = { params: Promise<{ tournamentId: string; roundId: string }> };
++
++// PUT /api/tournaments/[tournamentId]/rounds/[roundId]/questions
++// ラウンドの問題一覧を、送られた内容にまとめて揃える(DBの save_round_questions が1トランザクションで処理)。
++// 権限・他大会の混入・進行開始後の番号ロックは DB 側でも検証される。
++export async function PUT(request: Request, { params }: RouteParams) {
++  const { tournamentId, roundId } = await params;
++  const role = await getTournamentRole(tournamentId);
++  if (!can(role, "tournament:manage_questions")) {
++    return NextResponse.json({ error: "forbidden" }, { status: 403 });
++  }
++
++  const parsed = bodySchema.safeParse(await request.json().catch(() => null));
++  if (!parsed.success) {
++    return NextResponse.json(
++      { error: "invalid_input", message: "入力内容を確認してください", details: parsed.error.flatten() },
++      { status: 400 }
++    );
++  }
++
++  const supabase = await createClient();
++  // 別大会のラウンドを指定されても RPC に渡さない
++  const { data: round, error: roundError } = await supabase
++    .from("rounds")
++    .select("id")
++    .eq("id", roundId)
++    .eq("tournament_id", tournamentId)
++    .maybeSingle();
++  if (roundError) return NextResponse.json({ error: roundError.message }, { status: 500 });
++  if (!round) return NextResponse.json({ error: "not_found" }, { status: 404 });
++
++  const { data, error } = await supabase.rpc("save_round_questions", {
++    p_round_id: roundId,
++    p_questions: parsed.data.questions,
++    p_allow_delete: parsed.data.allowDelete ?? false,
++  });
++
++  if (error) {
++    if (error.code === "22023" && error.message.includes("round already started")) {
++      return NextResponse.json(
++        {
++          error: "structure_locked",
++          message:
++            "進行が始まったラウンドでは、問題の並べ替え・削除・途中への挿入はできません(文面の修正と、末尾への追加のみ可能です)",
++        },
++        { status: 409 }
++      );
++    }
++    const mapped = mapRpcError(error);
++    return NextResponse.json(mapped.body, { status: mapped.status });
++  }
++
++  const result = data as { applied: boolean; would_delete?: number[]; count?: number };
++  if (!result.applied) {
++    const numbers = result.would_delete ?? [];
++    return NextResponse.json(
++      {
++        error: "would_delete_questions",
++        message: `問題 ${numbers.join(", ")} を削除します(${numbers.length}問)。よろしいですか?`,
++        numbers,
++      },
++      { status: 409 }
++    );
++  }
++  return NextResponse.json({ count: result.count ?? 0 });
++}
+diff -ruN a/src/lib/permissions/index.ts b/src/lib/permissions/index.ts
+--- a/src/lib/permissions/index.ts	2026-11-16 02:05:48.000000000 +0000
++++ b/src/lib/permissions/index.ts	2026-11-22 08:34:05.000000000 +0000
+@@ -21,6 +21,7 @@
+   | "tournament:manage_participants"
+   | "tournament:manage_rounds"
+   | "tournament:manage_questions"
++  | "tournament:read_questions"
+   | "tournament:operate_score"
+   | "tournament:grade_paper_quiz"
+   | "tournament:manage_stream"
+@@ -39,6 +40,7 @@
+     "tournament:manage_participants",
+     "tournament:manage_rounds",
+     "tournament:manage_questions",
++    "tournament:read_questions",
+     "tournament:operate_score",
+     "tournament:grade_paper_quiz",
+     "tournament:manage_stream",
+@@ -55,6 +57,7 @@
+     "tournament:manage_participants",
+     "tournament:manage_rounds",
+     "tournament:manage_questions",
++    "tournament:read_questions",
+     "tournament:operate_score",
+     "tournament:grade_paper_quiz",
+     "tournament:manage_stream",
+@@ -62,9 +65,10 @@
+     "tournament:export_data",
+     "tournament:view",
+   ],
+-  QUESTION_MANAGER: ["tournament:manage_questions", "tournament:view"],
++  QUESTION_MANAGER: ["tournament:manage_questions", "tournament:read_questions", "tournament:view"],
+   SCORE_OPERATOR: ["tournament:operate_score", "tournament:view"],
+-  GRADER: ["tournament:grade_paper_quiz", "tournament:view"],
++  // 正誤判定は問題文と解答を見て判定するため、問題を読める(編集はできない)
++  GRADER: ["tournament:grade_paper_quiz", "tournament:read_questions", "tournament:view"],
+   STREAM_OPERATOR: ["tournament:manage_stream", "tournament:view"],
+   VENUE_STAFF: ["tournament:view"],
+   VIEWER: ["tournament:view"],
+diff -ruN a/src/lib/questions/text.ts b/src/lib/questions/text.ts
+--- a/src/lib/questions/text.ts	1970-01-01 00:00:00.000000000 +0000
++++ b/src/lib/questions/text.ts	2026-11-22 08:34:57.000000000 +0000
+@@ -0,0 +1,210 @@
++/**
++ * 問題一覧の編集・取り込み・出力(純粋関数)。
++ *
++ * 問題番号は「並び順そのもの」(1..N)。画面では番号を直接編集させず、並べ替えると
++ * 番号が振り直される。保存時に toPayload() で index + 1 を番号にする。
++ */
++import { buildCsv } from "@/lib/csv";
++import { moveItem } from "@/lib/entries/fields";
++
++export type QuestionStatus = "DRAFT" | "READY";
++
++export interface QuestionDraft {
++  /** 保存済みの問題の id。新規は null */
++  id: string | null;
++  body: string;
++  answer: string;
++  notes: string;
++  status: QuestionStatus;
++}
++
++export interface ImportRow {
++  body: string;
++  answer: string;
++  notes: string;
++}
++
++export const MAX_QUESTIONS = 2000;
++export const LIMITS = { body: 5000, answer: 1000, notes: 2000 } as const;
++
++/**
++ * 区切り文字つきテキスト(スプレッドシートからの貼り付け = タブ、CSV = カンマ)を
++ * 行×セルに分ける。ダブルクォートで囲まれたセル内の改行・区切り文字・"" に対応。
++ */
++export function parseDelimited(input: string): string[][] {
++  const text = input.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
++  const firstLine = text.split("\n").find((l) => l.trim() !== "") ?? "";
++  const delimiter = firstLine.includes("\t") ? "\t" : ",";
++
++  const rows: string[][] = [];
++  let row: string[] = [];
++  let cell = "";
++  let inQuotes = false;
++
++  for (let i = 0; i < text.length; i++) {
++    const c = text[i];
++    if (inQuotes) {
++      if (c === '"') {
++        if (text[i + 1] === '"') {
++          cell += '"';
++          i++;
++        } else {
++          inQuotes = false;
++        }
++      } else {
++        cell += c;
++      }
++    } else if (c === '"' && cell === "") {
++      inQuotes = true;
++    } else if (c === delimiter) {
++      row.push(cell);
++      cell = "";
++    } else if (c === "\n") {
++      row.push(cell);
++      rows.push(row);
++      row = [];
++      cell = "";
++    } else {
++      cell += c;
++    }
++  }
++  row.push(cell);
++  rows.push(row);
++  return rows;
++}
++
++const HEADER_WORDS = {
++  number: ["番号", "no", "no.", "#", "問題番号"],
++  body: ["問題", "問題文", "question"],
++  answer: ["解答", "答え", "answer"],
++  notes: ["補足", "備考", "notes", "note", "ジャンル"],
++};
++
++function matches(cell: string | undefined, words: string[]): boolean {
++  const v = (cell ?? "").trim().toLowerCase();
++  return words.some((w) => v === w);
++}
++
++export interface ImportResult {
++  rows: ImportRow[];
++  /** 取り込まなかった行数(空行) */
++  skipped: number;
++  warnings: string[];
++}
++
++/**
++ * 貼り付け・CSV を問題の行に変換する。
++ * 列順: [番号(任意)] 問題文, 解答, 補足(任意)。1行目が見出し(問題/解答 など)なら読み飛ばす。
++ */
++export function parseQuestionImport(text: string): ImportResult {
++  const all = parseDelimited(text);
++  const warnings: string[] = [];
++  let skipped = 0;
++  let rows = all;
++
++  // 見出し行の検出(番号列があるかも含めて判定)
++  let hasNumberColumn = false;
++  const head = rows[0];
++  if (head) {
++    const offset = matches(head[0], HEADER_WORDS.number) ? 1 : 0;
++    if (matches(head[offset], HEADER_WORDS.body) && matches(head[offset + 1], HEADER_WORDS.answer)) {
++      hasNumberColumn = offset === 1;
++      rows = rows.slice(1);
++    }
++  }
++
++  const result: ImportRow[] = [];
++  rows.forEach((cells, index) => {
++    if (cells.every((c) => c.trim() === "")) {
++      skipped++;
++      return;
++    }
++    const offset = hasNumberColumn ? 1 : 0;
++    const row: ImportRow = {
++      body: (cells[offset] ?? "").trim(),
++      answer: (cells[offset + 1] ?? "").trim(),
++      notes: (cells[offset + 2] ?? "").trim(),
++    };
++    const line = index + 1 + (all.length - rows.length);
++    if (row.body === "") warnings.push(`${line}行目: 問題文が空です`);
++    else if (row.answer === "") warnings.push(`${line}行目: 解答が空です`);
++    if (row.body.length > LIMITS.body) warnings.push(`${line}行目: 問題文が${LIMITS.body}文字を超えています(超過分は保存できません)`);
++    if (row.answer.length > LIMITS.answer) warnings.push(`${line}行目: 解答が${LIMITS.answer}文字を超えています`);
++    if (row.notes.length > LIMITS.notes) warnings.push(`${line}行目: 補足が${LIMITS.notes}文字を超えています`);
++    result.push(row);
++  });
++
++  if (result.length > MAX_QUESTIONS) {
++    warnings.push(`1ラウンドの問題数は最大${MAX_QUESTIONS}問です(${result.length}問ありました)`);
++  }
++  return { rows: result, skipped, warnings };
++}
++
++export function applyImport(
++  existing: readonly QuestionDraft[],
++  imported: readonly ImportRow[],
++  mode: "append" | "replace"
++): QuestionDraft[] {
++  const added: QuestionDraft[] = imported.map((r) => ({
++    id: null,
++    body: r.body,
++    answer: r.answer,
++    notes: r.notes,
++    status: "READY",
++  }));
++  return mode === "append" ? [...existing, ...added] : added;
++}
++
++export function moveQuestion(list: readonly QuestionDraft[], index: number, direction: -1 | 1): QuestionDraft[] {
++  return moveItem(list, index, direction);
++}
++
++/** 保存用の形。番号は並び順(index + 1)。 */
++export function toPayload(list: readonly QuestionDraft[]) {
++  return list.map((q, index) => ({
++    id: q.id,
++    number: index + 1,
++    body: q.body,
++    answer: q.answer,
++    notes: q.notes,
++    status: q.status,
++  }));
++}
++
++/** 内容の検証(保存前)。問題番号 index -> メッセージ。 */
++export function validateQuestions(list: readonly QuestionDraft[]): Map<number, string> {
++  const errors = new Map<number, string>();
++  if (list.length > MAX_QUESTIONS) errors.set(0, `問題数が上限(${MAX_QUESTIONS}問)を超えています`);
++  list.forEach((q, i) => {
++    if (q.status === "READY" && q.body.trim() === "") errors.set(i, "「使用可」の問題には問題文が必要です(空のままなら「準備中」にしてください)");
++    else if (q.body.length > LIMITS.body) errors.set(i, `問題文は${LIMITS.body}文字までです`);
++    else if (q.answer.length > LIMITS.answer) errors.set(i, `解答は${LIMITS.answer}文字までです`);
++    else if (q.notes.length > LIMITS.notes) errors.set(i, `補足は${LIMITS.notes}文字までです`);
++  });
++  return errors;
++}
++
++/**
++ * 進行が始まったラウンドでは、番号の振り直しになる操作(並べ替え・途中への挿入・削除)を禁止する。
++ * 得点の記録(score_events.question_number)は番号で問題を指しているため、後から番号が
++ * ずれると「どの問題で正解したか」の履歴が食い違う。文面の修正と末尾への追加は安全。
++ */
++export function canChangeStructure(roundStatus: string): boolean {
++  return roundStatus === "NOT_STARTED";
++}
++
++export function questionsCsvRows(
++  list: readonly { number: number; body: string; answer: string; notes: string | null; status: QuestionStatus }[]
++): unknown[][] {
++  return [
++    ["番号", "問題文", "解答", "補足", "状態"],
++    ...[...list]
++      .sort((a, b) => a.number - b.number)
++      .map((q) => [q.number, q.body, q.answer, q.notes ?? "", q.status === "READY" ? "使用可" : "準備中"]),
++  ];
++}
++
++/** CSV 文字列(数式インジェクション対策済み)。 */
++export function questionsToCsv(list: Parameters<typeof questionsCsvRows>[0]): string {
++  return buildCsv(questionsCsvRows(list));
++}
+diff -ruN a/src/types/database.ts b/src/types/database.ts
+--- a/src/types/database.ts	2026-11-18 02:23:43.000000000 +0000
++++ b/src/types/database.ts	2026-11-23 12:49:21.000000000 +0000
+@@ -87,6 +87,8 @@
+             apply_round_computation: WithArgs<Functions["apply_round_computation"], { p_rows: unknown }>;
+             // p_answers は呼び出し側の配列をそのまま渡す(jsonb)
+             submit_paper_answers: WithArgs<Functions["submit_paper_answers"], { p_answers: unknown }>;
++            // p_questions は呼び出し側の配列をそのまま渡す(jsonb)
++            save_round_questions: WithArgs<Functions["save_round_questions"], { p_questions: unknown }>;
+           }
+         >;
+       }
+diff -ruN a/supabase/migrations/0017_questions.sql b/supabase/migrations/0017_questions.sql
+--- a/supabase/migrations/0017_questions.sql	1970-01-01 00:00:00.000000000 +0000
++++ b/supabase/migrations/0017_questions.sql	2026-11-22 08:35:21.000000000 +0000
+@@ -0,0 +1,226 @@
++-- =============================================================================
++-- Q-Score Pro : 0017
++-- 問題管理 (questions)
++--
++-- モデル: 問題は「ラウンド」に属する。ラウンド = 実際に問題を読み、得点を付ける進行の
++--   最小単位(= 仕様でいう Set / Group)。組ごとに独立して進める場合は組ごとにラウンドを作る。
++--   問題番号は 1..N の並び順そのもの(rounds.current_question_number が指す番号)。
++--
++-- セキュリティ(最重要): 問題文・解答は未公開情報。
++--   * 匿名(anon)向けのポリシー・権限は一切作らない。OBS / 公開ページは questions を読めない。
++--     表示画面に問題文を出すときは、スタッフが「表示した」時点のスナップショットだけを
++--     別の公開用テーブルに書く設計にする(Phase 6)。questions 自体は決して公開しない。
++--   * 読み取り: OWNER / ADMIN / QUESTION_MANAGER / GRADER (tournament:read_questions)
++--   * 書き込み: OWNER / ADMIN / QUESTION_MANAGER (tournament:manage_questions)
++--     書き込みは SECURITY DEFINER の RPC (save_round_questions) だけ。直接の
++--     INSERT / UPDATE / DELETE ポリシーは作らない(検証をすり抜けられないようにする)。
++--   * ロール配列を変えたら src/lib/permissions/index.ts の ROLE_ACTIONS も同時に直す
++--     (tests/unit/questions-security.test.ts が同期を検証する)。
++-- =============================================================================
++
++-- ---------------------------------------------------------------------------
++-- 1. ロール判定ヘルパー
++-- ---------------------------------------------------------------------------
++
++-- tournament:read_questions = OWNER / ADMIN / QUESTION_MANAGER / GRADER
++create function public.can_read_questions(p_tournament_id uuid)
++returns boolean
++language sql
++security definer
++stable
++set search_path = public
++as $$
++  select public.has_tournament_role(
++    p_tournament_id,
++    array['OWNER', 'ADMIN', 'QUESTION_MANAGER', 'GRADER']::public.tournament_member_role[]
++  );
++$$;
++
++-- tournament:manage_questions = OWNER / ADMIN / QUESTION_MANAGER
++create function public.can_write_questions(p_tournament_id uuid)
++returns boolean
++language sql
++security definer
++stable
++set search_path = public
++as $$
++  select public.has_tournament_role(
++    p_tournament_id,
++    array['OWNER', 'ADMIN', 'QUESTION_MANAGER']::public.tournament_member_role[]
++  );
++$$;
++
++-- ---------------------------------------------------------------------------
++-- 2. テーブル
++-- ---------------------------------------------------------------------------
++-- DRAFT = 準備中(本番では使わない) / READY = 本番で使える
++create type public.question_status as enum ('DRAFT', 'READY');
++
++create table public.questions (
++  id uuid primary key default gen_random_uuid(),
++  tournament_id uuid not null references public.tournaments (id) on delete cascade,
++  round_id uuid not null references public.rounds (id) on delete cascade,
++  number integer not null check (number > 0),
++  body text not null default '' check (char_length(body) <= 5000),
++  answer text not null default '' check (char_length(answer) <= 1000),
++  notes text check (notes is null or char_length(notes) <= 2000),
++  status public.question_status not null default 'READY',
++  created_at timestamptz not null default now(),
++  updated_at timestamptz not null default now(),
++  -- 並べ替え(番号の入れ替え)を1回の保存で行えるよう、判定はトランザクション終了時にする。
++  constraint questions_round_number_key unique (round_id, number) deferrable initially deferred
++);
++
++comment on table public.questions is
++  'ラウンドの問題。未公開情報。anon には一切公開しない(ポリシーなし)。書き込みは save_round_questions RPC のみ。';
++comment on column public.questions.notes is '補足(ジャンル・別解・読み上げの注意など)。スタッフ専用。';
++
++create index questions_tournament_id_idx on public.questions (tournament_id);
++
++create trigger set_questions_updated_at
++  before update on public.questions
++  for each row execute procedure public.set_updated_at();
++
++-- ---------------------------------------------------------------------------
++-- 3. RLS: スタッフの読み取りのみ
++-- ---------------------------------------------------------------------------
++alter table public.questions enable row level security;
++
++revoke all on public.questions from anon;
++revoke insert, update, delete on public.questions from authenticated;
++
++create policy "questions_select_staff"
++  on public.questions for select
++  using (public.can_read_questions(tournament_id));
++
++-- ---------------------------------------------------------------------------
++-- 4. 保存 RPC: ラウンドの問題一覧を、送られた内容にまとめて揃える(1トランザクション)
++--    p_questions: [{ id: uuid|null, number, body, answer, notes, status }]
++--      id あり = 既存の更新(番号の入れ替えも可) / id なし = 追加。
++--      送られなかった既存の問題は削除対象。p_allow_delete = false のときは何も変更せず
++--      { applied: false, would_delete: [番号...] } を返す(呼び出し側が確認を取る)。
++--      進行開始後(rounds.status <> NOT_STARTED)は、削除・番号の変更・途中への挿入を拒否する。
++-- ---------------------------------------------------------------------------
++create function public.save_round_questions(
++  p_round_id uuid,
++  p_questions jsonb,
++  p_allow_delete boolean default false
++)
++returns jsonb
++language plpgsql
++security definer
++set search_path = public
++as $$
++declare
++  v_tournament uuid;
++  v_status public.round_status;
++  v_deleted integer[];
++  v_count integer;
++begin
++  select r.tournament_id, r.status into v_tournament, v_status from public.rounds r where r.id = p_round_id;
++  if v_tournament is null then
++    raise exception 'round not found' using errcode = 'P0002';
++  end if;
++  if auth.uid() is null or not public.can_write_questions(v_tournament) then
++    raise exception 'forbidden' using errcode = '42501';
++  end if;
++  if jsonb_typeof(p_questions) is distinct from 'array' or jsonb_array_length(p_questions) > 2000 then
++    raise exception 'p_questions must be a json array (max 2000)' using errcode = '22023';
++  end if;
++
++  perform pg_advisory_xact_lock(hashtextextended(p_round_id::text, 17));
++
++  -- 入力の検証(番号・重複・長さ・状態・id の所属)
++  if exists (
++    select 1
++    from jsonb_to_recordset(p_questions) as x(id uuid, number integer, body text, answer text, notes text, status text)
++    where x.number is null or x.number <= 0
++       or char_length(coalesce(x.body, '')) > 5000
++       or char_length(coalesce(x.answer, '')) > 1000
++       or char_length(coalesce(x.notes, '')) > 2000
++       or coalesce(x.status, 'READY') not in ('DRAFT', 'READY')
++  ) then
++    raise exception 'invalid question value' using errcode = '22023';
++  end if;
++  if (select count(*) <> count(distinct x.number)
++      from jsonb_to_recordset(p_questions) as x(number integer)) then
++    raise exception 'duplicate question number' using errcode = '22023';
++  end if;
++  if (select count(x.id) <> count(distinct x.id)
++      from jsonb_to_recordset(p_questions) as x(id uuid)) then
++    raise exception 'duplicate question id' using errcode = '22023';
++  end if;
++  if exists (
++    select 1
++    from jsonb_to_recordset(p_questions) as x(id uuid)
++    left join public.questions q on q.id = x.id and q.round_id = p_round_id
++    where x.id is not null and q.id is null
++  ) then
++    raise exception 'question does not belong to this round' using errcode = '22023';
++  end if;
++
++  select array_agg(q.number order by q.number) into v_deleted
++  from public.questions q
++  where q.round_id = p_round_id
++    and q.id not in (
++      select x.id from jsonb_to_recordset(p_questions) as x(id uuid) where x.id is not null
++    );
++
++  -- 進行が始まったラウンドでは番号の振り直しになる変更を禁止する(DBでの強制)。
++  -- 得点の記録(score_events.question_number)は番号で問題を指すため、後から番号がずれると
++  -- 「どの問題で正解したか」の履歴が食い違う。許すのは 文面の修正 と 末尾への追加 だけ。
++  if v_status <> 'NOT_STARTED' then
++    if v_deleted is not null
++       or exists (
++         select 1
++         from jsonb_to_recordset(p_questions) as x(id uuid, number integer)
++         join public.questions q on q.id = x.id
++         where q.number <> x.number
++       )
++       or exists (
++         select 1
++         from jsonb_to_recordset(p_questions) as x(id uuid, number integer)
++         where x.id is null
++           and x.number <= (select coalesce(max(q.number), 0) from public.questions q where q.round_id = p_round_id)
++       )
++    then
++      raise exception 'round already started: question order is locked' using errcode = '22023';
++    end if;
++  end if;
++
++  if v_deleted is not null and not p_allow_delete then
++    return jsonb_build_object('applied', false, 'would_delete', to_jsonb(v_deleted));
++  end if;
++
++  delete from public.questions q
++  where q.round_id = p_round_id
++    and q.id not in (
++      select x.id from jsonb_to_recordset(p_questions) as x(id uuid) where x.id is not null
++    );
++
++  update public.questions q
++  set number = x.number,
++      body = coalesce(x.body, ''),
++      answer = coalesce(x.answer, ''),
++      notes = nullif(x.notes, ''),
++      status = coalesce(x.status, 'READY')::public.question_status
++  from jsonb_to_recordset(p_questions) as x(id uuid, number integer, body text, answer text, notes text, status text)
++  where q.id = x.id and q.round_id = p_round_id;
++
++  insert into public.questions (tournament_id, round_id, number, body, answer, notes, status)
++  select v_tournament, p_round_id, x.number, coalesce(x.body, ''), coalesce(x.answer, ''),
++         nullif(x.notes, ''), coalesce(x.status, 'READY')::public.question_status
++  from jsonb_to_recordset(p_questions) as x(id uuid, number integer, body text, answer text, notes text, status text)
++  where x.id is null;
++
++  select count(*) into v_count from public.questions where round_id = p_round_id;
++  return jsonb_build_object('applied', true, 'count', v_count);
++end;
++$$;
++
++revoke all on function public.can_read_questions(uuid) from public, anon;
++revoke all on function public.can_write_questions(uuid) from public, anon;
++revoke all on function public.save_round_questions(uuid, jsonb, boolean) from public, anon;
++grant execute on function public.can_read_questions(uuid) to authenticated;
++grant execute on function public.can_write_questions(uuid) to authenticated;
++grant execute on function public.save_round_questions(uuid, jsonb, boolean) to authenticated;
+diff -ruN a/tests/unit/questions-security.test.ts b/tests/unit/questions-security.test.ts
+--- a/tests/unit/questions-security.test.ts	1970-01-01 00:00:00.000000000 +0000
++++ b/tests/unit/questions-security.test.ts	2026-11-22 08:35:21.000000000 +0000
+@@ -0,0 +1,112 @@
++import { readFileSync, readdirSync } from "node:fs";
++import path from "node:path";
++import { describe, expect, it } from "vitest";
++import { actionsFor, type TournamentAction } from "@/lib/permissions";
++import type { TournamentMemberRole } from "@/types/database";
++
++/**
++ * 問題文・解答は未公開情報。questions が匿名(OBS・公開ページ)から読めない / 直接書き込めない
++ * ことを、マイグレーションSQLを読んで保証する。実際のRLSの挙動はPostgres上の検証が別途必要だが、
++ * これは「うっかり公開する変更」を検出する安全網。
++ */
++const dir = path.join(process.cwd(), "supabase", "migrations");
++const files = readdirSync(dir).filter((f) => f.endsWith(".sql")).sort();
++const MIGRATION = "0017_questions.sql";
++const sql = readFileSync(path.join(dir, MIGRATION), "utf8");
++const allSql = files.map((f) => ({ f, text: readFileSync(path.join(dir, f), "utf8") }));
++
++const ALL_ROLES: TournamentMemberRole[] = [
++  "OWNER", "ADMIN", "QUESTION_MANAGER", "SCORE_OPERATOR", "GRADER", "STREAM_OPERATOR", "VENUE_STAFF", "VIEWER",
++];
++
++function rolesInHelper(fn: string): string[] {
++  const body = sql.match(new RegExp(`create function public\\.${fn}\\([^)]*\\)[\\s\\S]*?\\$\\$;`));
++  if (!body) throw new Error(`${fn} が見つかりません`);
++  const array = body[0].match(/array\[([^\]]*)\]/);
++  if (!array) throw new Error(`${fn} にロール配列がありません`);
++  return [...array[1].matchAll(/'([A-Z_]+)'/g)].map((m) => m[1]).sort();
++}
++
++const rolesAllowing = (a: TournamentAction) => ALL_ROLES.filter((r) => actionsFor(r).includes(a)).sort();
++
++describe("questions の公開範囲 (未公開の問題・解答を守る)", () => {
++  it("RLS が有効", () => {
++    expect(sql).toMatch(/alter table public\.questions enable row level security/);
++  });
++
++  it("anon に権限を与えず、明示的に revoke している", () => {
++    expect(sql).toMatch(/revoke all on public\.questions from anon/);
++    expect(sql).not.toMatch(/grant[^;]*public\.questions[^;]*to[^;]*anon/i);
++  });
++
++  it("どのマイグレーションでも、questions に anon / 全員向けのポリシーを作っていない", () => {
++    for (const { f, text } of allSql) {
++      const policies = [...text.matchAll(/create policy[\s\S]*?;/gi)].map((m) => m[0]).filter((p) => /public\.questions\b/.test(p));
++      for (const p of policies) {
++        expect(p, `${f}: questions のポリシーに anon / using (true) があります`).not.toMatch(/\banon\b|using\s*\(\s*true\s*\)|with check\s*\(\s*true\s*\)/i);
++      }
++    }
++  });
++
++  it("questions へのポリシーは SELECT(スタッフ)だけ。書き込みは RPC 経由のみ", () => {
++    const policies = [...sql.matchAll(/create policy[\s\S]*?;/gi)].map((m) => m[0]).filter((p) => /public\.questions\b/.test(p));
++    expect(policies).toHaveLength(1);
++    expect(policies[0]).toMatch(/for select/i);
++    expect(policies[0]).toMatch(/can_read_questions/);
++    expect(sql).toMatch(/revoke insert, update, delete on public\.questions from authenticated/);
++  });
++
++  it("Realtime の公開対象(publication)に questions を加えていない", () => {
++    for (const { f, text } of allSql) {
++      expect(text, `${f}`).not.toMatch(/alter publication[^;]*public\.questions/i);
++    }
++  });
++
++  it("関数は public / anon から revoke され、authenticated にだけ execute を与える", () => {
++    for (const fn of ["can_read_questions(uuid)", "can_write_questions(uuid)", "save_round_questions(uuid, jsonb, boolean)"]) {
++      expect(sql).toContain(`revoke all on function public.${fn} from public, anon`);
++      expect(sql).toContain(`grant execute on function public.${fn} to authenticated`);
++    }
++    expect(sql).not.toMatch(/grant execute[^;]*to[^;]*\banon\b/i);
++  });
++
++  it("書き込みRPCは権限と所属を検証している", () => {
++    const body = sql.match(/create function public\.save_round_questions[\s\S]*?\$\$;/)![0];
++    expect(body).toMatch(/can_write_questions\(v_tournament\)/);
++    expect(body).toMatch(/auth\.uid\(\) is null/);
++    expect(body).toMatch(/does not belong to this round/);
++    expect(body).toMatch(/pg_advisory_xact_lock/);
++  });
++
++  it("進行開始後は、削除・番号変更・途中挿入をDBが拒否する", () => {
++    const body = sql.match(/create function public\.save_round_questions[\s\S]*?\$\$;/)![0];
++    expect(body).toMatch(/v_status <> 'NOT_STARTED'/);
++    expect(body).toMatch(/round already started/);
++    expect(body).toMatch(/q\.number <> x\.number/);
++  });
++
++  it("番号の一意制約は並べ替えのため deferred", () => {
++    expect(sql).toMatch(/unique \(round_id, number\) deferrable initially deferred/);
++  });
++});
++
++describe("ROLE_ACTIONS と questions のロール判定関数の同期", () => {
++  it("can_read_questions = tournament:read_questions を持つロール", () => {
++    expect(rolesInHelper("can_read_questions")).toEqual(rolesAllowing("tournament:read_questions"));
++  });
++
++  it("can_write_questions = tournament:manage_questions を持つロール", () => {
++    expect(rolesInHelper("can_write_questions")).toEqual(rolesAllowing("tournament:manage_questions"));
++  });
++
++  it("編集できるロールは必ず読める", () => {
++    const read = new Set(rolesAllowing("tournament:read_questions"));
++    for (const r of rolesAllowing("tournament:manage_questions")) expect(read.has(r)).toBe(true);
++  });
++
++  it("得点操作・配信・会場・閲覧のロールは問題文・解答を読めない", () => {
++    for (const r of ["SCORE_OPERATOR", "STREAM_OPERATOR", "VENUE_STAFF", "VIEWER"] as const) {
++      expect(actionsFor(r)).not.toContain("tournament:read_questions");
++    }
++  });
++});
+diff -ruN a/tests/unit/questions-text.test.ts b/tests/unit/questions-text.test.ts
+--- a/tests/unit/questions-text.test.ts	1970-01-01 00:00:00.000000000 +0000
++++ b/tests/unit/questions-text.test.ts	2026-11-22 08:34:57.000000000 +0000
+@@ -0,0 +1,126 @@
++import { describe, expect, it } from "vitest";
++import {
++  applyImport,
++  canChangeStructure,
++  moveQuestion,
++  parseDelimited,
++  parseQuestionImport,
++  questionsToCsv,
++  toPayload,
++  validateQuestions,
++  type QuestionDraft,
++} from "@/lib/questions/text";
++
++const draft = (over: Partial<QuestionDraft> = {}): QuestionDraft => ({
++  id: null,
++  body: "問題",
++  answer: "答え",
++  notes: "",
++  status: "READY",
++  ...over,
++});
++
++describe("parseDelimited", () => {
++  it("タブ区切り(スプレッドシートからの貼り付け)", () => {
++    expect(parseDelimited("a\tb\tc\nd\te\tf")).toEqual([["a", "b", "c"], ["d", "e", "f"]]);
++  });
++
++  it("カンマ区切り(CSV)。1行目にタブがなければカンマ", () => {
++    expect(parseDelimited("a,b\nc,d")).toEqual([["a", "b"], ["c", "d"]]);
++  });
++
++  it("ダブルクォートで囲まれたセルの中の改行・カンマ・\"\" を扱える", () => {
++    expect(parseDelimited('"1行目\n2行目","a,b","say ""hi"""')).toEqual([["1行目\n2行目", "a,b", 'say "hi"']]);
++  });
++
++  it("CRLF と BOM を無視する", () => {
++    expect(parseDelimited("\uFEFFa,b\r\nc,d\r\n")).toEqual([["a", "b"], ["c", "d"], [""]]);
++  });
++});
++
++describe("parseQuestionImport", () => {
++  it("見出し行(問題/解答)は読み飛ばす", () => {
++    const r = parseQuestionImport("問題,解答,補足\n日本の首都は?,東京,地理");
++    expect(r.rows).toEqual([{ body: "日本の首都は?", answer: "東京", notes: "地理" }]);
++  });
++
++  it("番号列つきの見出しなら、番号の列を落とす", () => {
++    const r = parseQuestionImport("番号\t問題文\t解答\n1\tQ1\tA1\n2\tQ2\tA2");
++    expect(r.rows.map((x) => [x.body, x.answer])).toEqual([["Q1", "A1"], ["Q2", "A2"]]);
++  });
++
++  it("見出しなしなら 問題文, 解答, 補足 の順", () => {
++    const r = parseQuestionImport("Q1\tA1\tN1");
++    expect(r.rows).toEqual([{ body: "Q1", answer: "A1", notes: "N1" }]);
++  });
++
++  it("空行は数えて読み飛ばす", () => {
++    const r = parseQuestionImport("Q1\tA1\n\n \t \nQ2\tA2\n");
++    expect(r.rows).toHaveLength(2);
++    expect(r.skipped).toBeGreaterThanOrEqual(2);
++  });
++
++  it("解答が空・問題文が空の行は警告(行番号つき)だが取り込む", () => {
++    const r = parseQuestionImport("Q1\tA1\nQ2\t\n\tA3");
++    expect(r.rows).toHaveLength(3);
++    expect(r.warnings.join("|")).toContain("2行目: 解答が空");
++    expect(r.warnings.join("|")).toContain("3行目: 問題文が空");
++  });
++
++  it("長すぎる項目は警告する", () => {
++    const r = parseQuestionImport(`${"あ".repeat(5001)}\tA`);
++    expect(r.warnings.join("|")).toContain("5000文字");
++  });
++});
++
++describe("applyImport / moveQuestion / toPayload", () => {
++  it("append は末尾に新規(id なし)で足す", () => {
++    const next = applyImport([draft({ id: "x" })], [{ body: "n", answer: "a", notes: "" }], "append");
++    expect(next.map((q) => q.id)).toEqual(["x", null]);
++  });
++
++  it("replace は取り込んだ内容だけになる(既存の id は消える)", () => {
++    const next = applyImport([draft({ id: "x" })], [{ body: "n", answer: "a", notes: "" }], "replace");
++    expect(next).toHaveLength(1);
++    expect(next[0].id).toBeNull();
++  });
++
++  it("並べ替えても id は保たれ、番号は並び順で振り直される", () => {
++    const list = [draft({ id: "a", body: "A" }), draft({ id: "b", body: "B" }), draft({ id: "c", body: "C" })];
++    const moved = moveQuestion(list, 2, -1);
++    expect(moved.map((q) => q.id)).toEqual(["a", "c", "b"]);
++    expect(toPayload(moved).map((p) => [p.id, p.number])).toEqual([["a", 1], ["c", 2], ["b", 3]]);
++  });
++});
++
++describe("validateQuestions", () => {
++  it("「使用可」で問題文が空はエラー、「準備中」なら可", () => {
++    const errors = validateQuestions([draft({ body: " " }), draft({ body: "", status: "DRAFT" }), draft()]);
++    expect([...errors.keys()]).toEqual([0]);
++  });
++
++  it("文字数の上限を超えるとエラー", () => {
++    expect(validateQuestions([draft({ answer: "x".repeat(1001) })]).get(0)).toContain("1000");
++  });
++});
++
++describe("canChangeStructure", () => {
++  it("進行前のラウンドだけ、並べ替え・削除・挿入ができる", () => {
++    expect(canChangeStructure("NOT_STARTED")).toBe(true);
++    for (const s of ["RUNNING", "PAUSED", "FINISHED"]) expect(canChangeStructure(s)).toBe(false);
++  });
++});
++
++describe("questionsToCsv", () => {
++  it("番号順に出力し、状態は日本語、数式として解釈される文字は無害化される", () => {
++    const csv = questionsToCsv([
++      { number: 2, body: "=SUM(A1)", answer: "x", notes: null, status: "DRAFT" },
++      { number: 1, body: "Q1", answer: "A1", notes: "地理", status: "READY" },
++    ]);
++    const lines = csv.replace(/^\uFEFF/, "").split("\r\n");
++    expect(lines[0]).toBe("番号,問題文,解答,補足,状態");
++    expect(lines[1]).toBe("1,Q1,A1,地理,使用可");
++    expect(lines[2]).toContain("'=SUM(A1)");
++    expect(lines[2]).toContain("準備中");
++  });
++});
